@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+onnxruntime
+numpy
+pillow
+python-multipart
+google-generativeai
+python-dotenv
+httpx
+pymongo
+motor
+pydantic
