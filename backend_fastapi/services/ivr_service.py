@@ -406,6 +406,8 @@ class IVRService:
         phone: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         force: bool = False,
+        channel_override: Optional[str] = None,
+        custom_sms_body: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Evaluates user preferences and dispatches Call and/or SMS updates
@@ -438,8 +440,15 @@ class IVRService:
             treatment_steps=treatment_steps,
             severity=severity,
         )
+        if custom_sms_body:
+            clean_sms = custom_sms_body.strip()
+            scripts["sms"] = clean_sms[:317] + "..." if len(clean_sms) > 320 else clean_sms
 
-        delivery_mode = subscriber.get("delivery_mode", "both")
+        delivery_mode = (
+            channel_override
+            if channel_override in VALID_DELIVERY_MODES
+            else subscriber.get("delivery_mode", "both")
+        )
         send_call = delivery_mode in ("both", "call_only")
         send_sms = delivery_mode in ("both", "sms_only")
 
@@ -989,6 +998,90 @@ class IVRService:
             ):
                 return c
         return None
+
+    async def fetch_quick_weather(self, lat: Optional[float] = None, lon: Optional[float] = None) -> str:
+        """Fetches a concise 7-day weather snippet from Open-Meteo with a short 2.5s timeout."""
+        target_lat = lat if lat is not None else 12.9716
+        target_lon = lon if lon is not None else 77.5946
+        try:
+            url = (
+                f"https://api.open-meteo.com/v1/forecast?latitude={target_lat}&longitude={target_lon}"
+                "&daily=temperature_2m_max,precipitation_sum&timezone=auto"
+            )
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    daily = resp.json().get("daily", {})
+                    temps = daily.get("temperature_2m_max") or []
+                    rains = daily.get("precipitation_sum") or []
+                    if temps and rains:
+                        avg_max = round(sum(temps) / len(temps), 1)
+                        rain_7d = round(sum(rains), 1)
+                        if rain_7d > 25.0:
+                            note = "Heavy rain ahead"
+                        elif avg_max > 34.0:
+                            note = "High heat ahead"
+                        elif rain_7d > 5.0:
+                            note = "Light-moderate rain"
+                        else:
+                            note = "Dry weather"
+                        return f"{avg_max}C max, {rain_7d}mm 7d rain ({note})"
+        except Exception:
+            pass
+        return "Weather sync active on dashboard"
+
+    async def send_stage_sms_update(
+        self,
+        phone: Optional[str] = None,
+        crop: str = "Rice",
+        category: str = "weather_precare",
+        completed_stage: Optional[str] = None,
+        next_stage: Optional[str] = None,
+        next_action: Optional[str] = None,
+        weather_summary: Optional[str] = None,
+        lat: Optional[float] = None,
+        lon: Optional[float] = None,
+        severity: str = "info",
+        force: bool = False,
+    ) -> Dict[str, Any]:
+        """Sends an informative SMS covering what was done, what needs to be done next, and weather."""
+        weather_text = (weather_summary or "").strip() or await self.fetch_quick_weather(lat, lon)
+
+        parts = [f"[AgriCare {crop}]"]
+        if completed_stage:
+            parts.append(f"Done: {completed_stage.strip()}.")
+        if next_stage or next_action:
+            nxt = " - ".join([p.strip() for p in (next_stage, next_action) if p and p.strip()])
+            parts.append(f"Next: {nxt}.")
+        if weather_text:
+            parts.append(f"Weather: {weather_text}.")
+
+        sms_text = " ".join(parts)
+        title = f"{crop}: {completed_stage or next_stage or 'Stage & Weather Update'}"
+        summary_parts = []
+        if completed_stage:
+            summary_parts.append(f"Completed: {completed_stage}")
+        if next_stage or next_action:
+            summary_parts.append(f"Next: {next_stage or ''} {next_action or ''}".strip())
+        summary_parts.append(f"Weather: {weather_text}")
+        summary = ". ".join(summary_parts)
+
+        # Map category to existing trigger keys
+        mapped_cat = "post_harvest" if category == "post_harvest" else "weather_precare"
+        return await self.trigger_detection_call(
+            category=mapped_cat,
+            title=title,
+            summary=summary,
+            details=summary,
+            treatment_steps=[next_action or "Continue stage checklist on AgriCare."],
+            severity=severity,
+            is_alert=True,
+            phone=phone,
+            metadata={"source": "stage_sms", "crop": crop, "completed_stage": completed_stage, "next_stage": next_stage},
+            force=force,
+            channel_override="sms_only",
+            custom_sms_body=sms_text,
+        )
 
 
 ivr_service = IVRService()

@@ -143,6 +143,24 @@ async def run_ivr_tests():
     assert trig_sms["status"] == "sms_sent"
     assert "Tungro" in trig_sms["sms_body"]
 
+    # 9c. Test milestone stage + weather SMS endpoint
+    stage_sms = await ivr.send_stage_sms(
+        ivr.StageSMSRequest(
+            phone="9876543210",
+            crop="Rice",
+            category="weather_precare",
+            completed_stage="Stage 1: Land Prep",
+            next_stage="Stage 2: Transplanting",
+            next_action="Transplant 20-25 day seedlings",
+            weather_summary="31C max, 12mm 7d rain (Light-moderate rain)",
+        )
+    )
+    assert stage_sms["dispatched"] is True
+    assert stage_sms["delivery_mode"] == "sms_only"
+    assert "Done: Stage 1: Land Prep" in stage_sms["sms_body"]
+    assert "Next: Stage 2: Transplanting" in stage_sms["sms_body"]
+    assert "Weather: 31C max" in stage_sms["sms_body"]
+
     # 10. Test logout blocks further automatic calls
     out = await ivr.logout_ivr_session(ivr.IVRLogoutRequest(phone="9876543210"))
     assert out["success"] is True

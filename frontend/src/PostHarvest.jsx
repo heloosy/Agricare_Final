@@ -9,6 +9,7 @@ export default function PostHarvest({ onClose, user }) {
   const [validating, setValidating] = useState(false);
   const [validationStatus, setValidationStatus] = useState(null);
   const [qualityResult, setQualityResult] = useState(null);
+  const [completedStages, setCompletedStages] = useState({});
 
   // ESP32 States
   const [cameraIp, setCameraIp] = useState(() => localStorage.getItem('agricare_esp32_ip') || '192.168.137.113');
@@ -161,6 +162,21 @@ export default function PostHarvest({ onClose, user }) {
       setQualityResult(gradeData);
       if (gradeData?.ivr_notification?.dispatched) {
         window.dispatchEvent(new CustomEvent('agricare:ivr-refresh'));
+      } else if (user?.phone) {
+        fetch(`${FASTAPI_URL}/api/ivr/stage-sms`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phone: user.phone,
+            crop: selectedCrop,
+            category: 'post_harvest',
+            completed_stage: `Harvest graded ${gradeData.grade || 'Grade A'}`,
+            next_stage: 'Drying & Storage',
+            next_action: recommendationsData.drying,
+            lat: user?.latitude || 12.9716,
+            lon: user?.longitude || 77.5946,
+          })
+        }).then(() => window.dispatchEvent(new CustomEvent('agricare:ivr-refresh'))).catch(() => {});
       }
 
     } catch (err) {
@@ -240,6 +256,38 @@ export default function PostHarvest({ onClose, user }) {
     { id: 'shelflife', title: 'Shelf Life', icon: 'fa-rotate-left', color: '#10ac84', text: recommendationsData.shelflife },
     { id: 'market', title: 'Market Decision', icon: 'fa-gavel', color: '#a29bfe', text: recommendationsData.market }
   ];
+
+  const handleCompletePostHarvestStage = async (idx) => {
+    const card = recommendations[idx];
+    if (!card) return;
+    const nextCard = recommendations[idx + 1];
+
+    setCompletedStages((prev) => ({
+      ...prev,
+      [card.id]: true,
+    }));
+
+    if (!user?.phone) return;
+    try {
+      await fetch(`${FASTAPI_URL}/api/ivr/stage-sms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: user.phone,
+          crop: selectedCrop,
+          category: 'post_harvest',
+          completed_stage: card.title,
+          next_stage: nextCard ? nextCard.title : 'Ready for Marketplace',
+          next_action: nextCard ? nextCard.text : 'List graded produce on Auction House.',
+          lat: user?.latitude || 12.9716,
+          lon: user?.longitude || 77.5946,
+        })
+      });
+      window.dispatchEvent(new CustomEvent('agricare:ivr-refresh'));
+    } catch (e) {
+      console.warn('Post-harvest SMS notice:', e);
+    }
+  };
 
   const handleSpeech = (text) => {
     if ('speechSynthesis' in window) {
@@ -537,26 +585,54 @@ export default function PostHarvest({ onClose, user }) {
           </h2>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '20px' }}>
-            {recommendations.map((card) => (
-              <div key={card.id} style={{ backgroundColor: '#ffffff', borderRadius: '16px', padding: '20px', border: '1px solid #f1f5f9', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: '150px' }}>
+            {recommendations.map((card, idx) => {
+              const isDone = Boolean(completedStages[card.id]);
+              return (
+              <div key={card.id} style={{ backgroundColor: isDone ? '#f0fdf4' : '#ffffff', borderRadius: '16px', padding: '20px', border: isDone ? '1px solid #86efac' : '1px solid #f1f5f9', boxShadow: '0 1px 3px rgba(0,0,0,0.05)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', minHeight: '150px' }}>
                 <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: card.color, fontWeight: '700', fontSize: '0.95rem', marginBottom: '10px' }}>
-                    <i className={`fa-solid ${card.icon}`}></i>
-                    <span>{card.title}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: card.color, fontWeight: '700', fontSize: '0.95rem' }}>
+                      <i className={`fa-solid ${card.icon}`}></i>
+                      <span>{card.title}</span>
+                    </div>
+                    {isDone && (
+                      <span style={{ fontSize: '0.7rem', fontWeight: '700', background: '#1b4332', color: '#fff', padding: '2px 8px', borderRadius: '999px' }}>
+                        Done
+                      </span>
+                    )}
                   </div>
                   <div style={{ color: '#334155', fontWeight: '500', fontSize: '0.9rem', lineHeight: '1.4', marginBottom: '16px' }}>
                     {card.text}
                   </div>
                 </div>
 
-                <button 
-                  onClick={() => handleSpeech(`${card.title}: ${card.text}`)}
-                  style={{ background: 'none', border: 'none', padding: 0, color: '#94a3b8', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}
-                >
-                  <i className="fa-solid fa-volume-high"></i> Listen
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <button
+                    onClick={() => handleSpeech(`${card.title}: ${card.text}`)}
+                    style={{ background: 'none', border: 'none', padding: 0, color: '#64748b', fontSize: '0.8rem', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', width: 'fit-content' }}
+                  >
+                    <i className="fa-solid fa-volume-high"></i> Listen
+                  </button>
+                  <button
+                    onClick={() => handleCompletePostHarvestStage(idx)}
+                    disabled={isDone}
+                    style={{
+                      background: isDone ? '#e2e8f0' : '#111111',
+                      color: isDone ? '#475569' : '#ffffff',
+                      border: 'none',
+                      padding: '6px 12px',
+                      borderRadius: '7px',
+                      fontSize: '0.76rem',
+                      fontWeight: '600',
+                      cursor: isDone ? 'default' : 'pointer'
+                    }}
+                  >
+                    {isDone ? 'Completed' : 'Mark Done (SMS)'}
+                  </button>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 

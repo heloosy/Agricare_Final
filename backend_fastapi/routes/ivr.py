@@ -40,6 +40,20 @@ class AndroidWebhookPingRequest(BaseModel):
     url: Optional[str] = None
 
 
+class StageSMSRequest(BaseModel):
+    phone: Optional[str] = None
+    crop: str = "Rice"
+    category: str = "weather_precare"
+    completed_stage: Optional[str] = None
+    next_stage: Optional[str] = None
+    next_action: Optional[str] = None
+    weather_summary: Optional[str] = None
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    severity: str = "info"
+    force: bool = False
+
+
 class IVRTriggerRequest(BaseModel):
     phone: Optional[str] = None
     category: str = "disease"
@@ -136,6 +150,25 @@ async def test_android_webhook(payload: AndroidWebhookPingRequest):
     """Tests connectivity to the Android Phone Wi-Fi Gateway (/health)."""
     res = await ivr_service.ping_android_webhook(payload.url)
     return {"success": res.get("reachable", False), **res}
+
+
+@router.post("/stage-sms")
+async def send_stage_sms(payload: StageSMSRequest):
+    """Sends a milestone SMS (what was done, what needs to be done next, and live weather)."""
+    res = await ivr_service.send_stage_sms_update(
+        phone=payload.phone,
+        crop=payload.crop,
+        category=payload.category,
+        completed_stage=payload.completed_stage,
+        next_stage=payload.next_stage,
+        next_action=payload.next_action,
+        weather_summary=payload.weather_summary,
+        lat=payload.lat,
+        lon=payload.lon,
+        severity=payload.severity,
+        force=payload.force,
+    )
+    return {"success": True, **res}
 
 
 @router.post("/trigger")

@@ -30,6 +30,49 @@ export default function PreCare({ onClose, user }) {
   const [isAdaptiveLoading, setIsAdaptiveLoading] = useState(false);
   const [cvAnalysisMap, setCvAnalysisMap] = useState({});
 
+  const formatStageParts = (stepItem, idx) => {
+    if (!stepItem) return { title: `Stage ${idx + 1}`, action: '' };
+    if (typeof stepItem === 'object') {
+      return { title: stepItem.stage || `Stage ${idx + 1}`, action: stepItem.action || '' };
+    }
+    const raw = String(stepItem);
+    const colonIdx = raw.indexOf(':');
+    if (colonIdx > 0 && colonIdx < 45) {
+      return { title: raw.slice(0, colonIdx).trim(), action: raw.slice(colonIdx + 1).trim() };
+    }
+    return { title: `Stage ${idx + 1}`, action: raw };
+  };
+
+  const dispatchPreCareStageSms = async ({
+    crop,
+    completedStage,
+    nextStage,
+    nextAction,
+    weatherForecast,
+  }) => {
+    if (!user?.phone) return;
+    const wf = weatherForecast || adaptiveData?.weatherForecast;
+    const weatherSummary = wf
+      ? `${wf.maxTemp}C max, ${wf.totalRain7DaysMm}mm 7d rain (${wf.rainAlert ? 'Heavy rain alert' : wf.maxTemp > 34 ? 'Heatwave alert' : 'Normal'})`
+      : undefined;
+    try {
+      await axios.post(`${FASTAPI_URL}/api/ivr/stage-sms`, {
+        phone: user.phone,
+        crop: crop || planData?.crop || cropInput || 'Rice',
+        category: 'weather_precare',
+        completed_stage: completedStage,
+        next_stage: nextStage,
+        next_action: nextAction,
+        weather_summary: weatherSummary,
+        lat: user?.latitude || 12.9716,
+        lon: user?.longitude || 77.5946,
+      });
+      window.dispatchEvent(new CustomEvent('agricare:ivr-refresh'));
+    } catch (e) {
+      console.warn('Stage SMS dispatch notice:', e);
+    }
+  };
+
   // Fetch crop plan on "Validate My Crop"
   const handleFetchPlan = async (cropName) => {
     const cropToFetch = cropName || cropInput;
@@ -49,7 +92,7 @@ export default function PreCare({ onClose, user }) {
 
       if (response.data && response.data.success) {
         setPlanData(response.data.plan);
-        fetchAdaptivePlan(cropToFetch);
+        fetchAdaptivePlan(cropToFetch, 75.0, response.data.plan);
       } else {
         setErrorMsg('Failed to load crop plan.');
       }
@@ -62,7 +105,7 @@ export default function PreCare({ onClose, user }) {
   };
 
   // Fetch real-time weather & adaptive cultivation adjustments
-  const fetchAdaptivePlan = async (cropName, canopy = 75.0) => {
+  const fetchAdaptivePlan = async (cropName, canopy = 75.0, initialPlan = null) => {
     setIsAdaptiveLoading(true);
     try {
       const resp = await axios.post(`${FASTAPI_URL}/api/precare/adaptive-plan`, {
@@ -77,12 +120,47 @@ export default function PreCare({ onClose, user }) {
         if (resp.data?.ivr_notification?.dispatched) {
           window.dispatchEvent(new CustomEvent('agricare:ivr-refresh'));
         }
+        if (initialPlan?.steps?.length) {
+          const first = formatStageParts(initialPlan.steps[0], 0);
+          dispatchPreCareStageSms({
+            crop: initialPlan.crop || cropName,
+            completedStage: `Plan started for ${initialPlan.crop || cropName}`,
+            nextStage: first.title,
+            nextAction: first.action,
+            weatherForecast: resp.data.weatherForecast,
+          });
+        }
       }
     } catch (e) {
       console.error("Adaptive plan error:", e);
     } finally {
       setIsAdaptiveLoading(false);
     }
+  };
+
+  const handleMarkStageDone = async (stageIndex) => {
+    const steps = planData?.steps || [];
+    const done = formatStageParts(steps[stageIndex], stageIndex);
+    const hasNext = stageIndex + 1 < steps.length;
+    const nxt = hasNext
+      ? formatStageParts(steps[stageIndex + 1], stageIndex + 1)
+      : { title: 'Pre-Care Complete', action: 'Proceed to Harvest & Post-Harvest inspection.' };
+
+    setStageProgress((prev) => ({
+      ...prev,
+      [stageIndex]: {
+        ...(prev[stageIndex] || {}),
+        completed: true,
+        completedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      }
+    }));
+
+    await dispatchPreCareStageSms({
+      crop: planData?.crop || cropInput || 'Rice',
+      completedStage: done.title,
+      nextStage: nxt.title,
+      nextAction: nxt.action,
+    });
   };
 
   // Stage image upload handler with Computer Vision ML inspection
@@ -128,6 +206,19 @@ export default function PreCare({ onClose, user }) {
     } catch (err) {
       console.error("CV image analysis error:", err);
     }
+
+    const steps = planData?.steps || [];
+    const done = formatStageParts(steps[stageIndex], stageIndex);
+    const hasNext = stageIndex + 1 < steps.length;
+    const nxt = hasNext
+      ? formatStageParts(steps[stageIndex + 1], stageIndex + 1)
+      : { title: 'Pre-Care Complete', action: 'Ready for Harvest & Post-Harvest grading.' };
+    dispatchPreCareStageSms({
+      crop: planData?.crop || cropInput || 'Rice',
+      completedStage: `${done.title} (Photo verified)`,
+      nextStage: nxt.title,
+      nextAction: nxt.action,
+    });
   };
 
   return (
@@ -438,17 +529,26 @@ export default function PreCare({ onClose, user }) {
                       {!isCompleted ? (
                         <div style={styles.uploadFlex}>
                           <span style={styles.uploadNotice}>
-                            📸 <strong>Action Required:</strong> Upload a photo of your field to verify stage & trigger CV analysis.
+                            📸 <strong>Action Required:</strong> Upload a photo of your field or mark this stage done to get your next-step &amp; weather SMS.
                           </span>
-                          <label style={styles.uploadLabelBtn}>
-                            Upload Photo
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={(e) => handleStageImageUpload(idx, e)}
-                              style={{ display: 'none' }}
-                            />
-                          </label>
+                          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleMarkStageDone(idx)}
+                              style={{ ...styles.uploadLabelBtn, backgroundColor: '#111111', border: 'none' }}
+                            >
+                              Mark Done (SMS)
+                            </button>
+                            <label style={styles.uploadLabelBtn}>
+                              Upload Photo
+                              <input
+                                type="file"
+                                accept="image/*"
+                                onChange={(e) => handleStageImageUpload(idx, e)}
+                                style={{ display: 'none' }}
+                              />
+                            </label>
+                          </div>
                         </div>
                       ) : (
                         <div style={styles.completedFlex}>
